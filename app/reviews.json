@@ -1,0 +1,72 @@
+[
+  {
+    "place_name": "Ramakrishna Beach",
+    "category": "",
+    "user_name": "SASHI",
+    "rating": 5,
+    "review": "PEACE FUL PLACE",
+    "visited_date": "2026-06-03",
+    "helpful": 0,
+    "created_at": "2026-06-03T14:09:09"
+  },
+  {
+    "place_name": "Kapuluppada Beach",
+    "category": "",
+    "user_name": "SASHI",
+    "rating": 5,
+    "review": "PEACEFUL PLACE",
+    "visited_date": "2026-06-03",
+    "helpful": 0,
+    "created_at": "2026-06-03T14:09:52"
+  },
+  {
+    "place_name": "Kapuluppada Beach",
+    "category": "",
+    "user_name": "SASHI",
+    "rating": 5,
+    "review": "PEACEFUL PLACE",
+    "visited_date": "2026-06-03",
+    "helpful": 0,
+    "created_at": "2026-06-03T14:09:52"
+  },
+  {
+    "place_name": "Kapuluppada Beach",
+    "category": "",
+    "user_name": "KAVYA",
+    "rating": 5,
+    "review": "GOOD",
+    "visited_date": "2026-06-03",
+    "helpful": 0,
+    "created_at": "2026-06-03T14:12:34"
+  },
+  {
+    "place_name": "Kapuluppada Beach",
+    "category": "",
+    "user_name": "MOUNI",
+    "rating": 5,
+    "review": "NICE",
+    "visited_date": "2026-06-03",
+    "helpful": 0,
+    "created_at": "2026-06-03T14:24:37"
+  },
+  {
+    "place_name": "Divis Beach",
+    "category": "",
+    "user_name": "MOUNI",
+    "rating": 5,
+    "review": "NICE",
+    "visited_date": "2026-06-03",
+    "helpful": 0,
+    "created_at": "2026-06-03T14:28:05"
+  },
+  {
+    "place_name": "Kapuluppada Beach",
+    "category": "",
+    "user_name": "MOUNI",
+    "rating": 5,
+    "review": "NICE",
+    "visited_date": "2026-06-03",
+    "helpful": 0,
+    "created_at": "2026-06-03T14:28:55"
+  }
+]
