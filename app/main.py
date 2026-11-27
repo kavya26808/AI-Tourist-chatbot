@@ -11,6 +11,7 @@ import csv
 import requests
 import re
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from app.services.recommendation_service import get_recommendations
@@ -396,7 +397,7 @@ def apply_forced_translations(text: str, language: str) -> str:
 
 SKIP_TRANSLATE_KEYS = {
     "map_url", "url", "URL", "image", "image_url", "googleMapsUrl", "google_maps_url",
-    "website", "rapido_app"
+    "website", "rapido_app", "role"
 }
 
 def normalize_language(language: str = "English") -> str:
@@ -492,6 +493,45 @@ def translate_text_backend(text, language: str = "English", source: str = "auto"
         return apply_forced_translations(text, language)
 
 
+def translate_texts_backend(texts, language: str = "English"):
+    language = normalize_language(language)
+    values = ["" if text is None else str(text) for text in texts]
+    if language == "English":
+        return values
+
+    unique_values = list(dict.fromkeys(values))
+    if len(unique_values) == 1:
+        translated_values = [translate_text_backend(unique_values[0], language)]
+    elif unique_values:
+        with ThreadPoolExecutor(max_workers=min(12, len(unique_values))) as executor:
+            translated_values = list(executor.map(
+                lambda text: translate_text_backend(text, language),
+                unique_values,
+            ))
+    else:
+        translated_values = []
+    translated_by_value = dict(zip(unique_values, translated_values))
+    return [translated_by_value[value] for value in values]
+
+
+def collect_translatable_texts(payload):
+    values = []
+
+    def collect(value):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if key not in SKIP_TRANSLATE_KEYS:
+                    collect(child)
+        elif isinstance(value, list):
+            for child in value:
+                collect(child)
+        elif isinstance(value, str) and value.strip() and not is_plain_non_language_value(value):
+            values.append(value)
+
+    collect(payload)
+    return list(dict.fromkeys(values))
+
+
 
 def translate_to_english_backend(text: str) -> str:
     """Translate any Indian-language/user query to English before dataset matching.
@@ -532,9 +572,7 @@ def translate_to_english_backend(text: str) -> str:
 
 
 def localize_only_plain_messages(result, language: str = "English"):
-    """Keep place-card data fast/untranslated on backend, but localize normal AI/chat messages.
-    Frontend handles card descriptions/buttons. This avoids backend timeout for many cards.
-    """
+    """Localize both chat messages and structured recommendation fields."""
     language = normalize_language(language)
     if language == "English":
         return result
@@ -548,24 +586,21 @@ def localize_only_plain_messages(result, language: str = "English"):
 
     localized_recs = []
     for item in recommendations:
-        if isinstance(item, dict) and set(item.keys()) == {"message"}:
-            localized_recs.append({"message": translate_text_backend(item.get("message", ""), language)})
-        else:
-            localized_recs.append(item)
+        localized_recs.append(translate_payload_backend(item, language))
 
     result = dict(result)
     result["recommendations"] = localized_recs
     result["language"] = language
     return result
 
-def translate_payload_backend(payload, language: str = "English", key_name: str = ""):
+def translate_payload_backend(payload, language: str = "English", key_name: str = "", translated_texts=None):
     language = normalize_language(language)
 
     if language == "English":
         return payload
 
     if isinstance(payload, list):
-        return [translate_payload_backend(item, language, key_name) for item in payload]
+        return [translate_payload_backend(item, language, key_name, translated_texts) for item in payload]
 
     if isinstance(payload, dict):
         new_payload = {}
@@ -573,10 +608,12 @@ def translate_payload_backend(payload, language: str = "English", key_name: str 
             if key in SKIP_TRANSLATE_KEYS:
                 new_payload[key] = value
             else:
-                new_payload[key] = translate_payload_backend(value, language, key)
+                new_payload[key] = translate_payload_backend(value, language, key, translated_texts)
         return new_payload
 
     if isinstance(payload, str):
+        if translated_texts is not None:
+            return translated_texts.get(payload, payload)
         return translate_text_backend(payload, language)
 
     return payload
@@ -584,7 +621,11 @@ def translate_payload_backend(payload, language: str = "English", key_name: str 
 
 def localize_response(payload, language: str = "English"):
     language = normalize_language(language)
-    localized = translate_payload_backend(payload, language)
+    translated_texts = None
+    if language != "English":
+        source_texts = collect_translatable_texts(payload)
+        translated_texts = dict(zip(source_texts, translate_texts_backend(source_texts, language)))
+    localized = translate_payload_backend(payload, language, translated_texts=translated_texts)
     if isinstance(localized, dict):
         localized["language"] = language
     return localized
@@ -811,18 +852,19 @@ def login_user(payload: AuthRequest):
 
 
 @app.get("/history/{username}")
-def get_history(username: str):
+def get_history(username: str, language: str = "English"):
+    language = normalize_language(language)
     username = username.strip()
     with _db() as conn:
         row = conn.execute("SELECT history_json FROM chat_history WHERE username = ?", (username,)).fetchone()
 
     if row is None:
-        return {"history": []}
+        return localize_response({"history": []}, language)
 
     try:
-        return {"history": json.loads(row["history_json"])}
+        return localize_response({"history": json.loads(row["history_json"])}, language)
     except Exception:
-        return {"history": []}
+        return localize_response({"history": []}, language)
 
 
 @app.post("/history/{username}")
@@ -949,30 +991,32 @@ def add_place_review(data: ReviewRequest):
 
 
 @app.get("/reviews")
-def get_place_reviews(place_name: str = ""):
+def get_place_reviews(place_name: str = "", language: str = "English"):
     """Get reviews and average rating for a selected place."""
+    language = normalize_language(language)
     try:
         if not str(place_name or "").strip():
-            return {"success": False, "message": "place_name is required", "average_rating": 0, "review_count": 0, "reviews": []}
+            return localize_response({"success": False, "message": "place_name is required", "average_rating": 0, "review_count": 0, "reviews": []}, language)
 
         summary = review_summary_for_place(place_name)
 
-        return {
+        return localize_response({
             "success": True,
             "place_name": place_name,
             "average_rating": summary["average_rating"],
             "review_count": summary["review_count"],
             "reviews": summary["reviews"]
-        }
+        }, language)
 
     except Exception:
         traceback.print_exc()
-        return {"success": False, "message": "Could not load reviews", "average_rating": 0, "review_count": 0, "reviews": []}
+        return localize_response({"success": False, "message": "Could not load reviews", "average_rating": 0, "review_count": 0, "reviews": []}, language)
 
 
 @app.get("/top-rated-places")
-def top_rated_places(limit: int = 10):
+def top_rated_places(limit: int = 10, language: str = "English"):
     """Return places sorted by user review average rating."""
+    language = normalize_language(language)
     try:
         reviews = load_reviews()
         grouped = {}
@@ -1006,14 +1050,14 @@ def top_rated_places(limit: int = 10):
 
         results.sort(key=lambda x: (x["average_rating"], x["review_count"]), reverse=True)
 
-        return {
+        return localize_response({
             "success": True,
             "places": results[:max(1, min(limit, 50))]
-        }
+        }, language)
 
     except Exception:
         traceback.print_exc()
-        return {"success": False, "places": []}
+        return localize_response({"success": False, "places": []}, language)
 
 
 
@@ -1027,6 +1071,71 @@ class TranslateTextRequest(BaseModel):
     language: str = "English"
 
 
+class TranslateTextsRequest(BaseModel):
+    texts: list[str]
+    language: str = "English"
+
+
+DEFAULT_WEATHER_COORDINATES = (17.6868, 83.2185)
+WEATHER_FIELDS = (
+    "temperature_2m",
+    "relative_humidity_2m",
+    "apparent_temperature",
+    "is_day",
+    "weather_code",
+    "wind_speed_10m",
+)
+
+
+@app.get("/weather")
+def current_weather(
+    latitude: float = DEFAULT_WEATHER_COORDINATES[0],
+    longitude: float = DEFAULT_WEATHER_COORDINATES[1],
+    language: str = "English",
+):
+    language = normalize_language(language)
+    if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
+        raise HTTPException(status_code=422, detail="Latitude or longitude is out of range.")
+
+    try:
+        response = requests.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": latitude,
+                "longitude": longitude,
+                "current": ",".join(WEATHER_FIELDS),
+                "timezone": "Asia/Kolkata",
+            },
+            timeout=12,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except (requests.RequestException, ValueError) as error:
+        raise HTTPException(status_code=502, detail="Weather service is currently unavailable.") from error
+
+    current = payload.get("current")
+    if not isinstance(current, dict):
+        raise HTTPException(status_code=502, detail="Weather service returned no current conditions.")
+
+    is_default_location = (
+        abs(latitude - DEFAULT_WEATHER_COORDINATES[0]) < 0.0001
+        and abs(longitude - DEFAULT_WEATHER_COORDINATES[1]) < 0.0001
+    )
+    return {
+        "temperature_c": current.get("temperature_2m"),
+        "feels_like_c": current.get("apparent_temperature"),
+        "condition_code": current.get("weather_code"),
+        "humidity_percent": current.get("relative_humidity_2m"),
+        "wind_speed_kmh": current.get("wind_speed_10m"),
+        "is_day": current.get("is_day"),
+        "location": "Visakhapatnam" if is_default_location else "Your location",
+        "updated_at": current.get("time"),
+        "timezone": payload.get("timezone", "Asia/Kolkata"),
+        "language": language,
+        "source": "Open-Meteo",
+    }
+
+
 @app.post("/translate_text")
 def translate_text_api(data: TranslateTextRequest):
     language = normalize_language(getattr(data, "language", "English"))
@@ -1036,6 +1145,17 @@ def translate_text_api(data: TranslateTextRequest):
     except Exception:
         traceback.print_exc()
         return {"text": text, "language": language}
+
+
+@app.post("/translate_texts")
+def translate_texts_api(data: TranslateTextsRequest):
+    language = normalize_language(data.language)
+    if len(data.texts) > 100:
+        raise HTTPException(status_code=422, detail="A maximum of 100 texts can be translated at once.")
+    return {
+        "texts": translate_texts_backend(data.texts, language),
+        "language": language,
+    }
 
 
 @app.post("/chat")
